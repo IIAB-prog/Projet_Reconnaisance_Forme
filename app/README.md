@@ -15,3 +15,5 @@ CNN conçu et entraîné avec PyTorch (précision sur le jeu de test : 99.08 %),
 
 Fichiers : `app.py` (application Gradio), `modele.onnx`, `config_modele.json`, `requirements.txt`, `exemples/`.
 Lancement local : `pip install gradio onnxruntime numpy pillow` puis `python app.py` (http://127.0.0.1:7860).
+
+
