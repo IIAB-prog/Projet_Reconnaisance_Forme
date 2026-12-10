@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reconnaissance des panneaux de signalisation – Projet C5 (GTSRB)</title>
+<style>
+  :root { --bleu:#1f4e8c; --texte:#191919; --texte2:#5c5c5c; --fond:#f6f7f9; --carte:#ffffff; --bord:#dde1e6; --barre:#257de0; --alerte:#9a5b00; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: "Segoe UI", system-ui, -apple-system, Roboto, Arial, sans-serif; color:var(--texte); background:var(--fond); line-height:1.45; }
+  header { background:var(--bleu); color:#fff; padding:18px 24px; }
+  header h1 { margin:0; font-size:1.35rem; font-weight:600; }
+  header p { margin:4px 0 0; opacity:.9; font-size:.92rem; }
+  main { max-width:1040px; margin:22px auto; padding:0 16px; display:grid; grid-template-columns: 1fr 1fr; gap:18px; }
+  @media (max-width:820px){ main { grid-template-columns:1fr; } }
+  .carte { background:var(--carte); border:1px solid var(--bord); border-radius:10px; padding:18px; }
+  h2 { font-size:1rem; margin:0 0 12px; color:var(--bleu); }
+  #zone { border:2px dashed var(--bord); border-radius:10px; min-height:250px; display:flex; align-items:center; justify-content:center; text-align:center; cursor:pointer; color:var(--texte2); padding:12px; }
+  #zone.survol { border-color:var(--barre); background:#eef5fd; }
+  #apercu { max-width:100%; max-height:260px; border-radius:6px; display:none; }
+  .exemples { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
+  .exemples button { border:1px solid var(--bord); background:#fff; border-radius:8px; padding:3px; cursor:pointer; }
+  .exemples button:hover { border-color:var(--barre); }
+  .exemples img { width:52px; height:52px; object-fit:cover; display:block; border-radius:5px; }
+  #resultat .nom { font-size:1.3rem; font-weight:600; margin:4px 0; }
+  #resultat .conf { color:var(--texte2); }
+  .ligne { display:grid; grid-template-columns: 1fr 64px; gap:8px; align-items:center; margin:10px 0 2px; font-size:.92rem; }
+  .barre { height:10px; background:#e9edf2; border-radius:5px; overflow:hidden; grid-column:1 / span 2; }
+  .barre span { display:block; height:100%; background:var(--barre); border-radius:5px; }
+  .alerte { margin-top:12px; padding:10px 12px; border-radius:8px; background:#fff4e0; color:var(--alerte); font-size:.9rem; display:none; }
+  .petit { font-size:.82rem; color:var(--texte2); }
+  footer { max-width:1040px; margin:10px auto 30px; padding:0 16px; font-size:.82rem; color:var(--texte2); }
+  #etat { margin-top:10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Reconnaissance des panneaux de signalisation (GTSRB, 43 classes)</h1>
+  <p>Projet C5 – Master 2 en Intelligence Artificielle, Université Aube Nouvelle. CNN entraîné avec PyTorch, exporté en ONNX et exécuté dans votre navigateur.</p>
+</header>
+<main>
+  <section class="carte">
+    <h2>1. Déposez la photo d'un panneau (déjà recadrée)</h2>
+    <div id="zone" tabindex="0" role="button" aria-label="Choisir une image">
+      <div id="consigne">Cliquez ou glissez une image ici<br><span class="petit">JPG, PNG, PPM… L'image ne quitte pas votre ordinateur.</span></div>
+      <img id="apercu" alt="Image à classer">
+    </div>
+    <input id="fichier" type="file" accept="image/*" hidden>
+    <div class="petit" style="margin-top:12px">Ou essayez un exemple du jeu de test :</div>
+    <div class="exemples" id="exemples"></div>
+    <div class="petit" style="margin-top:14px">Ou collez l'adresse (URL) d'une image en ligne :</div>
+    <form id="formUrl" style="display:flex; gap:8px; margin-top:6px">
+      <input id="url" type="url" placeholder="https://…/panneau.jpg" style="flex:1; padding:7px 9px; border:1px solid var(--bord); border-radius:8px; font:inherit">
+      <button type="submit" style="padding:7px 14px; border:0; border-radius:8px; background:var(--bleu); color:#fff; font:inherit; cursor:pointer">Classer</button>
+    </form>
+  </section>
+  <section class="carte">
+    <h2>2. Résultat</h2>
+    <div id="resultat"><p class="petit">Chargement du modèle…</p></div>
+    <div class="alerte" id="alerte">⚠️ Confiance faible : le panneau n'est peut-être pas reconnu (image floue, mal recadrée ou panneau absent des 43 classes).</div>
+    <div class="petit" id="etat"></div>
+  </section>
+</main>
+<footer>
+  Modèle : <span id="infoModele">–</span>. Outil pédagogique : ne pas utiliser pour la conduite réelle.
+  Données : German Traffic Sign Recognition Benchmark (Stallkamp et al., 2012).
+</footer>
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.min.js"></script>
+<script>
+"use strict";
+const SEUIL = 0.5;
+const EXEMPLES = ["panneau_01.png", "panneau_03.png", "panneau_13.png", "panneau_14.png", "panneau_17.png", "panneau_25.png", "panneau_27.png", "panneau_40.png"];
+let session = null, config = null;
+
+// Redimensionnement identique à PIL (Image.BILINEAR avec anti-crénelage) : filtre triangle séparable.
+function poidsAxe(entree, sortie) {
+  const echelle = entree / sortie, support = Math.max(echelle, 1.0);
+  const lignes = [];
+  for (let i = 0; i < sortie; i++) {
+    const centre = (i + 0.5) * echelle;
+    const debut = Math.max(0, Math.floor(centre - support)), fin = Math.min(entree, Math.ceil(centre + support));
+    const w = []; let somme = 0;
+    for (let j = debut; j < fin; j++) {
+      const x = (j + 0.5 - centre) / support;
+      const v = Math.max(0, 1 - Math.abs(x)); w.push(v); somme += v;
+    }
+    lignes.push({ debut, w: w.map(v => v / (somme || 1)) });
+  }
+  return lignes;
+}
+function redimensionner(rgba, L, H, T) {
+  const px = poidsAxe(L, T), py = poidsAxe(H, T);
+  const tmp = new Float32Array(T * H * 3);               // passe horizontale (arrondie sur 8 bits comme PIL)
+  for (let y = 0; y < H; y++) for (let i = 0; i < T; i++) {
+    const { debut, w } = px[i]; let r = 0, g = 0, b = 0;
+    for (let k = 0; k < w.length; k++) { const o = (y * L + debut + k) * 4; r += w[k] * rgba[o]; g += w[k] * rgba[o + 1]; b += w[k] * rgba[o + 2]; }
+    const o = (y * T + i) * 3; tmp[o] = Math.min(255, Math.max(0, Math.round(r))); tmp[o + 1] = Math.min(255, Math.max(0, Math.round(g))); tmp[o + 2] = Math.min(255, Math.max(0, Math.round(b)));
+  }
+  const out = new Float32Array(T * T * 3);               // passe verticale
+  for (let j = 0; j < T; j++) { const { debut, w } = py[j];
+    for (let i = 0; i < T; i++) { let r = 0, g = 0, b = 0;
+      for (let k = 0; k < w.length; k++) { const o = ((debut + k) * T + i) * 3; r += w[k] * tmp[o]; g += w[k] * tmp[o + 1]; b += w[k] * tmp[o + 2]; }
+      const o = (j * T + i) * 3; out[o] = Math.min(255, Math.max(0, Math.round(r))); out[o + 1] = Math.min(255, Math.max(0, Math.round(g))); out[o + 2] = Math.min(255, Math.max(0, Math.round(b)));
+    } }
+  return out;
+}
+function pretraiter(img) {
+  const c = document.createElement("canvas"); c.width = img.naturalWidth; c.height = img.naturalHeight;
+  const ctx = c.getContext("2d"); ctx.drawImage(img, 0, 0);
+  const rgba = ctx.getImageData(0, 0, c.width, c.height).data;
+  const T = config.taille, px = redimensionner(rgba, c.width, c.height, T);
+  const x = new Float32Array(3 * T * T);                  // format canaux x hauteur x largeur
+  for (let k = 0; k < T * T; k++) for (let ch = 0; ch < 3; ch++)
+    x[ch * T * T + k] = (px[k * 3 + ch] / 255 - config.moyenne[ch]) / config.ecart_type[ch];
+  return new ort.Tensor("float32", x, [1, 3, T, T]);
+}
+async function classer(img) {
+  if (!session) return;
+  const t0 = performance.now();
+  const sortie = await session.run({ image: pretraiter(img) });
+  const logits = sortie.logits.data, m = Math.max(...logits);
+  const e = Array.from(logits, v => Math.exp(v - m)), s = e.reduce((a, b) => a + b, 0), p = e.map(v => v / s);
+  const duree = performance.now() - t0;
+  const top = p.map((v, i) => [v, i]).sort((a, b) => b[0] - a[0]).slice(0, 3);
+  let html = `<div class="nom">${config.classes_fr[top[0][1]]}</div><div class="conf">Confiance : <b>${(top[0][0] * 100).toFixed(1)} %</b></div>`;
+  html += `<div class="petit" style="margin-top:14px">3 panneaux les plus probables :</div>`;
+  for (const [v, i] of top) html += `<div class="ligne"><span>${config.classes_fr[i]}</span><span style="text-align:right">${(v * 100).toFixed(1)} %</span><div class="barre"><span style="width:${(v * 100).toFixed(1)}%"></span></div></div>`;
+  document.getElementById("resultat").innerHTML = html;
+  document.getElementById("alerte").style.display = top[0][0] < SEUIL ? "block" : "none";
+  document.getElementById("etat").textContent = `Temps de calcul dans le navigateur (prétraitement + modèle) : ${duree.toFixed(1)} ms`;
+}
+function afficher(src, distante = false) {
+  const img = document.getElementById("apercu");
+  img.crossOrigin = distante ? "anonymous" : null;
+  img.onload = () => { document.getElementById("consigne").style.display = "none"; img.style.display = "block"; classer(img); };
+  img.onerror = () => { document.getElementById("resultat").innerHTML = "<p>Image illisible (adresse invalide ou site qui refuse le partage de ses images).</p>"; };
+  img.src = src;
+}
+document.getElementById("formUrl").onsubmit = e => {
+  e.preventDefault();
+  const u = document.getElementById("url").value.trim();
+  if (u) afficher(u, true);
+};
+const zone = document.getElementById("zone"), fichier = document.getElementById("fichier");
+zone.onclick = () => fichier.click();
+zone.onkeydown = e => { if (e.key === "Enter" || e.key === " ") fichier.click(); };
+fichier.onchange = () => { if (fichier.files[0]) afficher(URL.createObjectURL(fichier.files[0])); };
+zone.ondragover = e => { e.preventDefault(); zone.classList.add("survol"); };
+zone.ondragleave = () => zone.classList.remove("survol");
+zone.ondrop = e => { e.preventDefault(); zone.classList.remove("survol"); if (e.dataTransfer.files[0]) afficher(URL.createObjectURL(e.dataTransfer.files[0])); };
+
+(async () => {
+  try {
+    config = await (await fetch("app/config_modele.json")).json();
+    ort.env.wasm.numThreads = 1;
+    session = await ort.InferenceSession.create("app/modele.onnx", { executionProviders: ["wasm"] });
+    document.getElementById("infoModele").textContent = `CNN ${config.modele}, précision sur le jeu de test ${(config.acc_test * 100).toFixed(2)} %`;
+    document.getElementById("resultat").innerHTML = '<p class="petit">Modèle prêt. Choisissez une image.</p>';
+    const ex = document.getElementById("exemples");
+    for (const nom of config.exemples || EXEMPLES) {
+      const b = document.createElement("button"); b.title = nom;
+      b.innerHTML = `<img src="app/exemples/${nom}" alt="${nom}">`;
+      b.onclick = () => afficher(`app/exemples/${nom}`);
+      ex.appendChild(b);
+    }
+  } catch (err) {
+    document.getElementById("resultat").innerHTML = `<p>Erreur de chargement du modèle : ${err}</p>`;
+  }
+})();
+</script>
+</body>
+</html>
