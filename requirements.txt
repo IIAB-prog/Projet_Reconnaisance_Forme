@@ -1,0 +1,15 @@
+# Projet C5 – GTSRB : versions utilisées (Python 3.13.5, Windows, GPU NVIDIA RTX 4060, CUDA 13.0)
+# PyTorch GPU : installer_gpu.bat (Windows) ou https://pytorch.org/get-started/locally/ ; la version CPU fonctionne aussi.
+torch==2.14.1
+torchvision==0.29.1
+numpy==2.1.3
+pillow==13.0.0
+matplotlib==3.10.0
+pandas==2.2.3
+scikit-learn==1.6.1
+onnx==1.23.2
+onnxscript==0.7.2
+onnxruntime==1.32.0
+gradio==6.33.0
+nbconvert==7.16.6
+ipykernel==6.29.5
